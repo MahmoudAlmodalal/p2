@@ -7,35 +7,43 @@ export const CURRENT_SCHEMA_VERSION = 1;
 
 export class LocalStorageTaskRepository implements ITaskRepository {
   private memoryFallback: StoragePayload | null = null;
+  private storedBaseline: string | null | undefined;
+  private hasPendingWrite = false;
 
   constructor() {
     this.ensureInitialized();
   }
 
-  private isLocalStorageAvailable(): boolean {
-    try {
-      if (typeof window === 'undefined' || !window.localStorage) {
-        return false;
-      }
-      const testKey = '__storage_test__';
-      window.localStorage.setItem(testKey, '1');
-      window.localStorage.removeItem(testKey);
-      return true;
-    } catch {
-      return false;
+  private tryPersist(storage: Storage, raw: string | null): void {
+    if (!this.memoryFallback || this.storedBaseline === undefined || raw !== this.storedBaseline) {
+      // Do not replace a different snapshot saved by another tab or one that
+      // could not be read when the session started.
+      return;
     }
+    const saved = JSON.stringify(this.memoryFallback);
+    storage.setItem(STORAGE_KEY, saved);
+    this.storedBaseline = saved;
+    this.hasPendingWrite = false;
   }
 
   private readRaw(): StoragePayload | null {
-    if (!this.isLocalStorageAvailable()) {
-      return this.memoryFallback;
-    }
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
+      const storage = window.localStorage;
+      const raw = storage.getItem(STORAGE_KEY);
+      if (this.hasPendingWrite) {
+        this.tryPersist(storage, raw);
+        return this.memoryFallback;
+      }
+
+      this.storedBaseline = raw;
+      if (!raw) {
+        this.memoryFallback = null;
+        return null;
+      }
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && parsed.version === CURRENT_SCHEMA_VERSION && Array.isArray(parsed.tasks)) {
-        return parsed as StoragePayload;
+        this.memoryFallback = parsed as StoragePayload;
+        return this.memoryFallback;
       }
       return null;
     } catch {
@@ -44,15 +52,13 @@ export class LocalStorageTaskRepository implements ITaskRepository {
   }
 
   private writeRaw(payload: StoragePayload): void {
-    if (!this.isLocalStorageAvailable()) {
-      this.memoryFallback = payload;
-      return;
-    }
+    this.memoryFallback = payload;
+    this.hasPendingWrite = true;
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch (e) {
-      console.warn('Failed to write to LocalStorage, falling back to memory:', e);
-      this.memoryFallback = payload;
+      const storage = window.localStorage;
+      this.tryPersist(storage, storage.getItem(STORAGE_KEY));
+    } catch {
+      // Keep the latest snapshot in this session until the next storage read.
     }
   }
 

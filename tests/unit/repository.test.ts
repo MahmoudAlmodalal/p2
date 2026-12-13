@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { LocalStorageTaskRepository, STORAGE_KEY } from '../../src/repository/LocalStorageTaskRepository';
 
 describe('LocalStorageTaskRepository', () => {
@@ -61,6 +61,43 @@ describe('LocalStorageTaskRepository', () => {
     const updated = repo.updateSettings({ theme: 'dark' });
     expect(updated.theme).toBe('dark');
     expect(repo.getSettings().theme).toBe('dark');
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  it('keeps multiple tasks during quota errors and syncs after storage recovers', () => {
+    const repository = new LocalStorageTaskRepository();
+    const firstExisting = repository.getTasks()[0];
+    const originalSet = Storage.prototype.setItem;
+    let quotaExceeded = true;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (quotaExceeded && key === STORAGE_KEY) throw new DOMException('Quota', 'QuotaExceededError');
+      originalSet.call(this, key, value);
+    });
+
+    const one = repository.createTask({ title: 'First unsaved task' });
+    const two = repository.createTask({ title: 'Second unsaved task' });
+    expect(repository.getTasks().slice(0, 2).map(task => task.id)).toEqual([two.id, one.id]);
+    expect(repository.getTasks().some(task => task.id === firstExisting.id)).toBe(true);
+    quotaExceeded = false;
+    expect(repository.getTasks()[0].id).toBe(two.id);
+    expect(new LocalStorageTaskRepository().getTasks()[1].id).toBe(one.id);
+  });
+
+  it('does not overwrite a separate tab’s saved changes while recovering a pending snapshot', () => {
+    const repository = new LocalStorageTaskRepository();
+    const originalSet = Storage.prototype.setItem;
+    const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === STORAGE_KEY) throw new DOMException('Quota', 'QuotaExceededError');
+      originalSet.call(this, key, value);
+    });
+    const pending = repository.createTask({ title: 'Locally pending' });
+    writes.mockRestore();
+    const otherTab = new LocalStorageTaskRepository();
+    const newer = otherTab.createTask({ title: 'Written in another tab' });
+
+    expect(repository.getTasks()[0].id).toBe(pending.id);
+    expect(new LocalStorageTaskRepository().getTasks()[0].id).toBe(newer.id);
   });
 
   it('gracefully handles corrupted JSON in localStorage by resetting or fallback', () => {

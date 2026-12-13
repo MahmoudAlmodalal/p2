@@ -25,8 +25,10 @@ interface TaskProviderProps {
 
 export const TaskProvider: React.FC<TaskProviderProps> = ({
   children,
-  repository = new LocalStorageTaskRepository(),
+  repository: providedRepository,
 }) => {
+  const [initialRepository] = useState(() => providedRepository ?? new LocalStorageTaskRepository());
+  const repository = providedRepository ?? initialRepository;
   const [tasks, setTasks] = useState<Task[]>(() => repository.getTasks());
   const [settings, setSettings] = useState<UserSettings>(() => repository.getSettings());
 
